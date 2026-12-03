@@ -170,6 +170,13 @@ REPORT_BODY = """
 <script>
 const id = location.pathname.split('/').pop();
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const NORM_C = {'中華人民共和國':'中国','中华人民共和国':'中国','China':'中国','美國':'美国',
+  'United States':'美国','USA':'美国','Hong Kong':'香港','Japan':'日本','Singapore':'新加坡',
+  '韓國':'韩国','South Korea':'韩国','臺灣':'台湾','Taiwan':'台湾','英國':'英国',
+  'United Kingdom':'英国','德國':'德国','Germany':'德国','荷蘭':'荷兰','Netherlands':'荷兰',
+  '法國':'法国','France':'法国','俄羅斯':'俄罗斯','Russia':'俄罗斯','India':'印度',
+  '澳大利亞':'澳大利亚','Australia':'澳大利亚','Canada':'加拿大','South Africa':'南非'};
+const normC = h => (h.ip && h.ip.startsWith('11.')) ? '保留地址' : (NORM_C[h.country] || h.country || '');
 fetch('/api/reports/' + id).then(r => r.json()).then(d => {
   if (d.error) { document.getElementById('app').textContent = '报告不存在'; return; }
   const info = d.ip_info || {};
@@ -179,7 +186,7 @@ fetch('/api/reports/' + id).then(r => r.json()).then(d => {
   for (const r of d.routes || []) {
     const hops = (r.hops || []).map(h =>
       `<tr><td>${h.hop}</td><td>${esc(h.ip || '*')}</td><td>${h.asn ? 'AS' + h.asn : ''}</td>` +
-      `<td>${esc(h.isp || '')} ${esc(h.country || '')}</td><td>${h.ms ?? ''}</td></tr>`).join('');
+      `<td>${esc(h.isp || '')} ${esc(normC(h))}</td><td>${h.ms ?? ''}</td></tr>`).join('');
     routes += `<tr><td>${esc(r.carrier)}·${esc(r.city)}<br><span class="muted">${esc(r.ip)}</span></td>
       <td><span class="tag">${esc(r.line)}</span>${r.lines && r.lines.length > 1 ? '<br><span class="muted">' + esc(r.lines.join(' → ')) + '</span>' : ''}</td>
       <td>${r.ping?.avg_ms ?? '—'} ms<br><span class="muted">丢包 ${r.ping?.loss_pct ?? '—'}%</span></td>
@@ -189,7 +196,7 @@ fetch('/api/reports/' + id).then(r => r.json()).then(d => {
   for (const r of d.forward_routes || []) {
     const hops = (r.hops || []).map(h =>
       `<tr><td>${h.hop}</td><td>${esc(h.ip || '*')}</td><td>${h.asn ? 'AS' + h.asn : ''}</td>` +
-      `<td>${esc(h.isp || '')} ${esc(h.country || '')}</td><td>${h.ms ?? ''}</td></tr>`).join('');
+      `<td>${esc(h.isp || '')} ${esc(normC(h))}</td><td>${h.ms ?? ''}</td></tr>`).join('');
     forward += `<tr><td>${esc(r.carrier)}<br><span class="muted">${esc(r.city || '')} ${esc(r.network || '')}</span></td>
       <td><span class="tag">${esc(r.line)}</span>${r.lines && r.lines.length > 1 ? '<br><span class="muted">' + esc(r.lines.join(' → ')) + '</span>' : ''}</td>
       <td>${hops ? `<details><summary>${r.hops.length} 跳</summary><table><tr><th>#</th><th>IP</th><th>ASN</th><th>归属</th><th>ms</th></tr>${hops}</table></details>` : esc(r.status || '无数据')}</td></tr>`;
@@ -207,14 +214,14 @@ fetch('/api/reports/' + id).then(r => r.json()).then(d => {
     const transit = [...new Set((r.hops || []).map(h => TRANSIT[h.asn]).filter(Boolean))];
     const countries = [];
     for (const h of r.hops || []) {
-      if (h.country && countries[countries.length-1] !== h.country) countries.push(h.country);
+      const c = normC(h); if (c && c !== '保留地址' && countries[countries.length-1] !== c) countries.push(c);
     }
     const grade = finalMs == null ? '<span class="muted">测不出</span>'
       : finalMs >= 250 ? '<span class="bad">严重绕路</span>'
       : finalMs >= 150 ? '<span class="bad">明显偏高</span>'
       : finalMs >= 100 ? '略高' : '<span class="good">正常</span>';
     const parts = [];
-    if (jump) parts.push(`最大跳变：第${jump.from.hop}跳 ${esc(jump.from.ip)}（${esc(jump.from.isp || '')} ${esc(jump.from.country || '')}）${jump.from.ms}ms → 第${jump.to.hop}跳 ${esc(jump.to.ip)}（${esc(jump.to.isp || '')} ${esc(jump.to.country || '')}）${jump.to.ms}ms，单段 +${Math.round(jump.diff)}ms`);
+    if (jump) parts.push(`最大跳变：第${jump.from.hop}跳 ${esc(jump.from.ip)}（${esc(jump.from.isp || '')} ${esc(normC(jump.from))}）${jump.from.ms}ms → 第${jump.to.hop}跳 ${esc(jump.to.ip)}（${esc(jump.to.isp || '')} ${esc(normC(jump.to))}）${jump.to.ms}ms，单段 +${Math.round(jump.diff)}ms`);
     if (transit.length) parts.push('经国际转接：' + transit.join('、'));
     if (countries.length > 1) parts.push('途经：' + countries.join(' → '));
     if (!parts.length) parts.push('未见明显跳变或国际转接');

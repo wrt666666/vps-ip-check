@@ -257,6 +257,19 @@ def traceroute(ip):
     return [], last_err or "追踪无结果"
 
 
+COUNTRY_NORM = {
+    "中華人民共和國": "中国", "中华人民共和国": "中国", "China": "中国",
+    "美國": "美国", "United States": "美国", "USA": "美国",
+    "香港": "香港", "Hong Kong": "香港", "日本": "日本", "Japan": "日本",
+    "新加坡": "新加坡", "Singapore": "新加坡", "韓國": "韩国", "South Korea": "韩国",
+    "臺灣": "台湾", "Taiwan": "台湾", "英國": "英国", "United Kingdom": "英国",
+    "德國": "德国", "Germany": "德国", "荷蘭": "荷兰", "Netherlands": "荷兰",
+    "法國": "法国", "France": "法国", "俄羅斯": "俄罗斯", "Russia": "俄罗斯",
+    "印度": "印度", "India": "印度", "澳大利亞": "澳大利亚", "Australia": "澳大利亚",
+    "加拿大": "加拿大", "Canada": "加拿大", "南非": "南非", "South Africa": "南非",
+}
+
+
 def asn_lookup(ips):
     """批量查跳点 IP 的 ASN（ip-api batch），返回 {ip: {asn, isp, country}}。"""
     pub = []
@@ -279,7 +292,10 @@ def asn_lookup(ips):
             m = re.match(r"AS(\d+)", row.get("as") or "")
             if m:
                 asn = int(m.group(1))
-            out[row["query"]] = {"asn": asn, "isp": row.get("isp"), "country": row.get("country")}
+            country = COUNTRY_NORM.get(row.get("country"), row.get("country"))
+            if row["query"].startswith("11."):
+                country = "保留地址"  # 11/8 名义归美国防部，国内骨干常借用做内部地址
+            out[row["query"]] = {"asn": asn, "isp": row.get("isp"), "country": country}
     except Exception:
         pass
     return out
