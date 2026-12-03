@@ -194,6 +194,45 @@ fetch('/api/reports/' + id).then(r => r.json()).then(d => {
       <td><span class="tag">${esc(r.line)}</span>${r.lines && r.lines.length > 1 ? '<br><span class="muted">' + esc(r.lines.join(' → ')) + '</span>' : ''}</td>
       <td>${hops ? `<details><summary>${r.hops.length} 跳</summary><table><tr><th>#</th><th>IP</th><th>ASN</th><th>归属</th><th>ms</th></tr>${hops}</table></details>` : esc(r.status || '无数据')}</td></tr>`;
   }
+  const TRANSIT = {6453:'Tata', 3257:'GTT', 31713:'GTT', 3356:'Lumen', 174:'Cogent',
+    1299:'Arelion', 2914:'NTT', 3491:'PCCW', 6939:'Hurricane Electric', 6461:'Zayo',
+    5511:'Orange', 3320:'Deutsche Telekom', 6762:'Sparkle', 12956:'Telefonica'};
+  function detourRow(label, r, finalMs) {
+    const known = (r.hops || []).filter(h => h.ip && h.ms != null);
+    let jump = null;
+    for (let i = 1; i < known.length; i++) {
+      const diff = known[i].ms - known[i-1].ms;
+      if (diff > 60 && (!jump || diff > jump.diff)) jump = {diff, from: known[i-1], to: known[i]};
+    }
+    const transit = [...new Set((r.hops || []).map(h => TRANSIT[h.asn]).filter(Boolean))];
+    const countries = [];
+    for (const h of r.hops || []) {
+      if (h.country && countries[countries.length-1] !== h.country) countries.push(h.country);
+    }
+    const grade = finalMs == null ? '<span class="muted">测不出</span>'
+      : finalMs >= 250 ? '<span class="bad">严重绕路</span>'
+      : finalMs >= 150 ? '<span class="bad">明显偏高</span>'
+      : finalMs >= 100 ? '略高' : '<span class="good">正常</span>';
+    const parts = [];
+    if (jump) parts.push(`最大跳变：第${jump.from.hop}跳 ${esc(jump.from.ip)}（${esc(jump.from.isp || '')} ${esc(jump.from.country || '')}）${jump.from.ms}ms → 第${jump.to.hop}跳 ${esc(jump.to.ip)}（${esc(jump.to.isp || '')} ${esc(jump.to.country || '')}）${jump.to.ms}ms，单段 +${Math.round(jump.diff)}ms`);
+    if (transit.length) parts.push('经国际转接：' + transit.join('、'));
+    if (countries.length > 1) parts.push('途经：' + countries.join(' → '));
+    if (!parts.length) parts.push('未见明显跳变或国际转接');
+    return `<tr><td>${esc(label)}<br><span class="muted">${esc(r.line || '')}</span></td>
+      <td>${grade}</td><td>${finalMs != null ? Math.round(finalMs) + ' ms' : '—'}</td>
+      <td>${parts.join('<br>')}</td></tr>`;
+  }
+  let detour = '';
+  for (const r of d.routes || []) {
+    const known = (r.hops || []).filter(h => h.ip && h.ms != null);
+    detour += detourRow('回程 ' + r.carrier + '·' + r.city, r,
+      r.ping?.avg_ms ?? (known.length ? known[known.length-1].ms : null));
+  }
+  for (const r of d.forward_routes || []) {
+    const known = (r.hops || []).filter(h => h.ip && h.ms != null);
+    detour += detourRow('去程 ' + r.carrier + '（探针 ' + (r.city || '?') + '）', r,
+      known.length ? known[known.length-1].ms : null);
+  }
   const unlockLabel = {yes:'<span class="good">解锁</span>', no:'<span class="bad">未解锁</span>',
     partial:'<span>部分解锁</span>', unknown:'<span class="muted">测不出</span>'};
   const unlock = (d.unlock || []).map(u =>
@@ -223,6 +262,10 @@ fetch('/api/reports/' + id).then(r => r.json()).then(d => {
     <div class="card"><table>
       <tr><th>探针</th><th>线路判定</th><th>逐跳路由</th></tr>${forward}
     </table><p class="muted">去程由 Globalping 国内探针实测，探针所在城市/网络见左列，不代表所有地区。</p></div>` : ''}
+    ${detour ? `<h2>绕路分析</h2>
+    <div class="card"><table>
+      <tr><th>方向</th><th>判定</th><th>末端延迟</th><th>绕路点</th></tr>${detour}
+    </table><p class="muted">按逐跳延迟最大跳变、国际转接商（Tata/GTT 等）和途经国家自动判定；末端延迟 ≥250ms 记严重绕路，150–250ms 记明显偏高。单跳无回复会让跳变定位偏粗。</p></div>` : ''}
     ${unlock ? `<h2>流媒体 / AI 解锁（初筛）</h2><div class="card"><table>
       <tr><th>服务</th><th>状态</th><th>地区</th><th></th></tr>${unlock}</table></div>` : ''}
     ${claimed ? `<h2>商家宣称 vs 实测</h2><div class="card"><table>
