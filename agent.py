@@ -18,10 +18,11 @@ import socket
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 
 TARGETS_DEFAULT = [
     {"carrier": "电信", "city": "上海", "ip": "202.96.209.133"},
@@ -55,6 +56,15 @@ PREFIX_LINES = [
 ]
 
 DNSBLS = ["zen.spamhaus.org", "bl.spamcop.net", "dnsbl.sorbs.net"]
+
+BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+              "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+UNLOCK_TARGETS = [
+    ("Netflix", "https://www.netflix.com/title/80018499"),
+    ("Disney+", "https://www.disneyplus.com/"),
+    ("TikTok", "https://www.tiktok.com/"),
+    ("ChatGPT", "https://chatgpt.com/"),
+]
 
 
 def http_get(url, timeout=8):
@@ -300,6 +310,102 @@ def classify_route(hops):
     return primary, lines
 
 
+def fetch_page(url, timeout=15):
+    """抓页面返回 (状态码, 最终URL, 正文前2MB)。HTTP 错误也返回状态码。"""
+    req = urllib.request.Request(url, headers={"User-Agent": BROWSER_UA})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, r.geturl(), r.read(2_000_000).decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        try:
+            body = e.read(500_000).decode("utf-8", "replace")
+        except Exception:
+            body = ""
+        return e.code, url, body
+    except Exception:
+        return None, url, ""
+
+
+def _region_of(body):
+    m = re.search(r'"(?:country|region)"\s*:\s*"([A-Za-z]{2})"', body)
+    return m.group(1).upper() if m else None
+
+
+def parse_unlock(service, status, url, body):
+    """解锁初筛判定：yes / no / partial / unknown，附地区。"""
+    low = body.lower()
+    region = _region_of(body)
+    if service == "ChatGPT" and ("unsupported_country" in low or
+                                  "not available in your country" in low):
+        return {"service": service, "status": "no", "region": region}
+    if service == "TikTok" and "tiktok is not available" in low:
+        return {"service": service, "status": "no", "region": region}
+    if service == "Disney+" and ("not available in your region" in low or
+                                  "/unavailable" in url):
+        return {"service": service, "status": "no", "region": region}
+    if service == "Netflix":
+        if status == 403:
+            return {"service": service, "status": "no", "region": region}
+        if status == 404:
+            return {"service": service, "status": "partial", "region": region,
+                    "note": "该片不可看，可能仅自制剧"}
+    if status == 200 and region:
+        return {"service": service, "status": "yes", "region": region}
+    if status == 200:
+        return {"service": service, "status": "unknown", "region": region,
+                "note": "页面可达但没识别到地区"}
+    return {"service": service, "status": "unknown", "region": region,
+            "note": f"HTTP {status}" if status else "请求失败"}
+
+
+def unlock_checks():
+    out = []
+    for service, url in UNLOCK_TARGETS:
+        status, final_url, body = fetch_page(url)
+        out.append(parse_unlock(service, status, final_url, body))
+    return out
+
+
+# 商家宣称关键词 -> 期望线路（按顺序匹配，先长后短）
+CLAIMED_RULES = [
+    ("CN2 GIA", "电信CN2 GIA"), ("CN2 GT", "电信CN2 GT"), ("CN2", "电信CN2"),
+    ("CMIN2", "移动CMIN2"), ("9929", "联通9929"), ("4837", "联通4837"),
+    ("CMI", "移动CMI"), ("163", "电信163"),
+]
+
+
+def claimed_expected(claimed):
+    if not claimed:
+        return None
+    up = claimed.upper()
+    for key, line in CLAIMED_RULES:
+        if key in up:
+            return line
+    return None
+
+
+def check_claimed(claimed, routes):
+    """商家宣称 vs 实测：每运营商一条，match True/False/None(测不出)。"""
+    expected = claimed_expected(claimed)
+    if not expected:
+        return []
+    out, seen = [], set()
+    for r in routes:
+        if r["carrier"] in seen:
+            continue
+        seen.add(r["carrier"])
+        actual = r.get("line") or "未识别"
+        if actual in ("未识别", "未追踪"):
+            match = None
+        elif expected == "电信CN2":
+            match = actual.startswith("电信CN2")
+        else:
+            match = actual == expected
+        out.append({"carrier": r["carrier"], "claimed": claimed,
+                    "expected": expected, "actual": actual, "match": match})
+    return out
+
+
 def mask_ip(ip):
     if ip and "." in ip:
         parts = ip.split(".")
@@ -325,6 +431,8 @@ def run(args):
         "ip_type": ip_type(info),
         "dnsbl": dnsbl_check(ip4) if ip4 else {},
         "port25_open": port25_check(),
+        "unlock": [] if args.no_unlock else unlock_checks(),
+        "claimed": args.claimed,
         "routes": [],
     }
     targets = TARGETS_DEFAULT + (TARGETS_FULL_EXTRA if args.full else [])
@@ -358,10 +466,18 @@ def run(args):
             continue
         seen.add(r["carrier"])
         parts.append(f"{r['carrier']}回程 {r['line']}")
+    report["claimed_check"] = check_claimed(args.claimed, report["routes"])
     loc = " ".join(x for x in [info.get("country"), info.get("city")] if x)
-    report["conclusion"] = (
-        f"{loc} {report['ip_type']} IP；" + "，".join(parts) + "。"
-    ).strip()
+    conclusion = f"{loc} {report['ip_type']} IP；" + "，".join(parts) + "。"
+    yes = [u["service"] for u in report["unlock"] if u["status"] == "yes"]
+    if yes:
+        conclusion += "解锁：" + "/".join(yes) + "。"
+    mism = [c for c in report["claimed_check"] if c["match"] is False]
+    if mism:
+        conclusion += (f"商家宣称 {args.claimed}，"
+                       + "、".join(f"{c['carrier']}实测{c['actual']}" for c in mism)
+                       + "，不符。")
+    report["conclusion"] = conclusion.strip()
     report["duration_sec"] = round(time.time() - started, 1)
     return report
 
@@ -372,6 +488,8 @@ def main():
     ap.add_argument("--full", action="store_true", help="测 6 个三网目标")
     ap.add_argument("--mask-ip", action="store_true", help="报告里打码 IPv4 末段")
     ap.add_argument("--no-trace", action="store_true", help="只测 IP 属性和延迟，不追踪路由")
+    ap.add_argument("--no-unlock", action="store_true", help="跳过流媒体/AI 解锁检测")
+    ap.add_argument("--claimed", help='商家宣称线路，如 "CN2 GIA" / 9929 / CMIN2')
     ap.add_argument("--ping-count", type=int, default=5)
     ap.add_argument("--out", help="把 JSON 报告写到文件")
     args = ap.parse_args()

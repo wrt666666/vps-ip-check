@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 import unittest
 
-from agent import classify_route, mask_ip, parse_traceroute
+from agent import (check_claimed, classify_route, mask_ip, parse_traceroute,
+                   parse_unlock)
+from server import share_svg
 
 
 def hops(*asns):
@@ -50,6 +52,54 @@ class ParseTest(unittest.TestCase):
 
     def test_mask(self):
         self.assertEqual(mask_ip("1.2.3.4"), "1.2.3.*")
+
+
+class UnlockTest(unittest.TestCase):
+    def test_netflix_yes(self):
+        u = parse_unlock("Netflix", 200, "https://www.netflix.com/title/80018499",
+                         '{"country":"US"}')
+        self.assertEqual((u["status"], u["region"]), ("yes", "US"))
+
+    def test_netflix_partial(self):
+        u = parse_unlock("Netflix", 404, "https://www.netflix.com/title/80018499", "")
+        self.assertEqual(u["status"], "partial")
+
+    def test_chatgpt_blocked(self):
+        u = parse_unlock("ChatGPT", 200, "https://chatgpt.com/",
+                         "unsupported_country")
+        self.assertEqual(u["status"], "no")
+
+    def test_unknown_on_challenge(self):
+        u = parse_unlock("ChatGPT", 403, "https://chatgpt.com/", "challenge")
+        self.assertEqual(u["status"], "unknown")
+
+
+class ClaimedTest(unittest.TestCase):
+    def test_mismatch(self):
+        routes = [{"carrier": "电信", "line": "电信163"},
+                  {"carrier": "联通", "line": "联通4837"}]
+        out = check_claimed("CN2 GIA", routes)
+        self.assertEqual([c["match"] for c in out], [False, False])
+
+    def test_match_cn2_family(self):
+        routes = [{"carrier": "电信", "line": "电信CN2 GT"}]
+        self.assertTrue(check_claimed("CN2", routes)[0]["match"])
+
+    def test_unknown_line(self):
+        routes = [{"carrier": "移动", "line": "未识别"}]
+        self.assertIsNone(check_claimed("CMIN2", routes)[0]["match"])
+
+
+class ShareSvgTest(unittest.TestCase):
+    def test_escapes_and_contains(self):
+        svg = share_svg({"conclusion": "电信回程 <CN2> & 测试", "ipv4": "1.2.3.*",
+                         "created_at": "2026-12-03T00:00:00",
+                         "routes": [{"carrier": "电信", "line": "电信CN2 GIA",
+                                     "ping": {"avg_ms": 120, "loss_pct": 0}}],
+                         "unlock": [{"service": "Netflix", "status": "yes"}]})
+        self.assertIn("&lt;CN2&gt;", svg)
+        self.assertIn("Netflix", svg)
+        self.assertNotIn("<CN2>", svg)
 
 
 if __name__ == "__main__":

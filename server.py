@@ -16,6 +16,7 @@ import string
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from xml.sax.saxutils import escape as xml_escape
 
 BASE = Path(__file__).resolve().parent
 DB_PATH = os.environ.get("REPORT_DB", str(BASE / "data" / "reports.db"))
@@ -38,6 +39,80 @@ def db():
 def new_id():
     alphabet = string.ascii_letters + string.digits
     return "".join(secrets.choice(alphabet) for _ in range(12))
+
+
+def share_svg(data):
+    """生成 1200x630 分享图（SVG）。"""
+    def wrap(text, width=30):
+        lines, cur = [], ""
+        for ch in str(text or ""):
+            cur += ch
+            if len(cur) >= width:
+                lines.append(cur)
+                cur = ""
+        if cur:
+            lines.append(cur)
+        return lines[:3]
+
+    rows = []
+    y = 300
+    seen = set()
+    for r in data.get("routes") or []:
+        if r.get("carrier") in seen:
+            continue
+        seen.add(r.get("carrier"))
+        ping = r.get("ping") or {}
+        rows.append(
+            f'<text x="70" y="{y}" font-size="34" fill="#222">'
+            f'{xml_escape(str(r.get("carrier", "")))}回程 {xml_escape(str(r.get("line", "")))}'
+            f'　{ping.get("avg_ms") if ping.get("avg_ms") is not None else "—"}ms'
+            f' 丢包{ping.get("loss_pct") if ping.get("loss_pct") is not None else "—"}%</text>')
+        y += 56
+    yes = [u.get("service") for u in data.get("unlock") or [] if u.get("status") == "yes"]
+    unlock_line = ("解锁：" + " / ".join(yes)) if yes else ""
+    concl = "".join(
+        f'<text x="70" y="{150 + i * 48}" font-size="38" font-weight="bold" fill="#111">'
+        f'{xml_escape(line)}</text>'
+        for i, line in enumerate(wrap(data.get("conclusion"))))
+    return f'''<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630">
+<rect width="1200" height="630" fill="#f7f9fc"/>
+<rect width="1200" height="90" fill="#1f6feb"/>
+<text x="70" y="60" font-size="40" font-weight="bold" fill="#fff">VPS IP 线路检测报告</text>
+{concl}
+{''.join(rows)}
+<text x="70" y="{y + 10}" font-size="32" fill="#1a9e4b">{xml_escape(unlock_line)}</text>
+<text x="70" y="590" font-size="26" fill="#888">{xml_escape(str(data.get("ipv4") or ""))} · {xml_escape(str(data.get("created_at") or "")[:19])}</text>
+</svg>'''
+
+
+def history_for(conn, rid, data, limit=10):
+    """同 IPv4 的历史报告摘要（不含当前这份），最新在前。"""
+    ip = data.get("ipv4")
+    if not ip:
+        return []
+    rows = conn.execute(
+        "SELECT id, data FROM reports WHERE id != ? ORDER BY created_at DESC LIMIT 200",
+        (rid,)).fetchall()
+    out = []
+    for hid, raw in rows:
+        try:
+            d = json.loads(raw)
+        except Exception:
+            continue
+        if d.get("ipv4") != ip:
+            continue
+        out.append({
+            "id": hid,
+            "created_at": d.get("created_at"),
+            "conclusion": d.get("conclusion"),
+            "routes": [{"carrier": r.get("carrier"), "line": r.get("line"),
+                        "avg_ms": (r.get("ping") or {}).get("avg_ms"),
+                        "loss_pct": (r.get("ping") or {}).get("loss_pct")}
+                       for r in d.get("routes") or []],
+        })
+        if len(out) >= limit:
+            break
+    return out
 
 
 def rate_ok(ip):
@@ -80,7 +155,11 @@ HOME_BODY = """
 <pre>apt-get update &amp;&amp; apt-get install -y python3 traceroute iputils-ping curl</pre>
 <p><b>2. 运行检测</b></p>
 <pre>curl -fsSL __BASE__/agent.py -o /tmp/vps-ip-check.py &amp;&amp; python3 /tmp/vps-ip-check.py --server __BASE__</pre>
-<p class="muted">跑完会输出报告链接。加 <code>--full</code> 测 6 个三网目标；加 <code>--mask-ip</code> 打码 IP 末段再分享。报告链接为随机地址，请勿公开传播不想公开的 IP。</p>
+<p class="muted">跑完会输出报告链接。加 <code>--full</code> 测 6 个三网目标；加 <code>--mask-ip</code> 打码 IP 末段再分享；商家宣称某条线路时加 <code>--claimed "CN2 GIA"</code> 自动对照实测。报告链接为随机地址，请勿公开传播不想公开的 IP。</p>
+<p><b>3. 晚高峰定时复测（可选）</b></p>
+<pre>crontab -e
+# 每天 21:00 自动复测，报告页会自动对比同 IP 的历史结果
+0 21 * * * python3 /tmp/vps-ip-check.py --server __BASE__ &gt;&gt; /var/log/vps-ip-check.log 2&gt;&amp;1</pre>
 </div>
 <p class="muted">说明：线路判定基于回程逐跳 ASN，网段仅作兜底线索；单次结果不代表晚高峰表现，建议 20:00–23:00 复测对比。</p>
 """
@@ -106,6 +185,14 @@ fetch('/api/reports/' + id).then(r => r.json()).then(d => {
       <td>${r.ping?.avg_ms ?? '—'} ms<br><span class="muted">丢包 ${r.ping?.loss_pct ?? '—'}%</span></td>
       <td>${hops ? `<details><summary>${r.hops.length} 跳</summary><table><tr><th>#</th><th>IP</th><th>ASN</th><th>归属</th><th>ms</th></tr>${hops}</table></details>` : esc(r.trace_error || '无追踪数据')}</td></tr>`;
   }
+  const unlockLabel = {yes:'<span class="good">解锁</span>', no:'<span class="bad">未解锁</span>',
+    partial:'<span>部分解锁</span>', unknown:'<span class="muted">测不出</span>'};
+  const unlock = (d.unlock || []).map(u =>
+    `<tr><td>${esc(u.service)}</td><td>${unlockLabel[u.status] || esc(u.status)}</td>` +
+    `<td>${esc(u.region || '')}</td><td class="muted">${esc(u.note || '')}</td></tr>`).join('');
+  const claimed = (d.claimed_check || []).map(c =>
+    `<tr><td>${esc(c.carrier)}</td><td>${esc(c.claimed)}</td><td>${esc(c.actual)}</td>` +
+    `<td>${c.match === true ? '<span class="good">相符</span>' : c.match === false ? '<span class="bad">不符</span>' : '<span class="muted">测不出</span>'}</td></tr>`).join('');
   document.getElementById('app').innerHTML = `
     <div class="card conclusion">${esc(d.conclusion || '')}</div>
     <h2>IP 属性</h2>
@@ -123,7 +210,24 @@ fetch('/api/reports/' + id).then(r => r.json()).then(d => {
     <div class="card"><table>
       <tr><th>目标</th><th>线路判定</th><th>延迟</th><th>逐跳路由</th></tr>${routes}
     </table></div>
+    ${unlock ? `<h2>流媒体 / AI 解锁（初筛）</h2><div class="card"><table>
+      <tr><th>服务</th><th>状态</th><th>地区</th><th></th></tr>${unlock}</table></div>` : ''}
+    ${claimed ? `<h2>商家宣称 vs 实测</h2><div class="card"><table>
+      <tr><th>运营商</th><th>宣称</th><th>实测</th><th>结果</th></tr>${claimed}</table></div>` : ''}
+    <h2>历史对比</h2>
+    <div class="card" id="history">加载中…</div>
+    <h2>分享图</h2>
+    <div class="card"><img src="/r/${id}/share.svg" alt="分享图" style="max-width:100%">
+    <p><a href="/r/${id}/share.svg" download="vps-ip-check-${id}.svg">下载分享图</a></p></div>
     <p class="muted">判定基于逐跳 ASN；某一跳无回复不等于丢包。单次结果不代表晚高峰，建议 20:00–23:00 复测。</p>`;
+  fetch('/api/reports/' + id + '/history').then(r => r.json()).then(h => {
+    const el = document.getElementById('history');
+    if (!h.length) { el.textContent = '暂无同 IP 的历史报告。晚高峰再测一次，这里会自动对比。'; return; }
+    el.innerHTML = '<table><tr><th>时间</th><th>线路 / 延迟</th><th>报告</th></tr>' + h.map(x =>
+      `<tr><td>${esc((x.created_at || '').slice(0, 19).replace('T', ' '))}</td>` +
+      `<td>${x.routes.map(r => esc(r.carrier) + ' ' + esc(r.line) + ' ' + (r.avg_ms ?? '—') + 'ms').join('<br>')}</td>` +
+      `<td><a href="/r/${x.id}">查看</a></td></tr>`).join('') + '</table>';
+  }).catch(() => { document.getElementById('history').textContent = '历史加载失败'; });
 }).catch(() => { document.getElementById('app').textContent = '加载失败'; });
 </script>
 """
@@ -166,8 +270,30 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(404, {"error": "agent not found"})
         elif path == "/healthz":
             self.send_json(200, {"ok": True})
-        elif re.fullmatch(r"/r/[A-Za-z0-9]{12}", path):
-            self.send_body(200, PAGE.replace("__TITLE__", "检测报告").replace("__BODY__", REPORT_BODY))
+        elif m := re.fullmatch(r"/r/([A-Za-z0-9]{12})", path):
+            page = PAGE.replace("__TITLE__", "检测报告").replace("__BODY__", REPORT_BODY)
+            og = (f'<meta property="og:title" content="VPS IP 线路检测报告">'
+                  f'<meta property="og:image" content="{self.base_url()}/r/{m.group(1)}/share.svg">')
+            self.send_body(200, page.replace("</title>", "</title>" + og))
+        elif m := re.fullmatch(r"/r/([A-Za-z0-9]{12})/share\.svg", path):
+            conn = db()
+            row = conn.execute("SELECT data FROM reports WHERE id=?", (m.group(1),)).fetchone()
+            conn.close()
+            if not row:
+                self.send_json(404, {"error": "not found"})
+            else:
+                self.send_body(200, share_svg(json.loads(row[0])),
+                               "image/svg+xml; charset=utf-8")
+        elif m := re.fullmatch(r"/api/reports/([A-Za-z0-9]{12})/history", path):
+            conn = db()
+            row = conn.execute("SELECT data FROM reports WHERE id=?", (m.group(1),)).fetchone()
+            if not row:
+                conn.close()
+                self.send_json(404, {"error": "not found"})
+            else:
+                hist = history_for(conn, m.group(1), json.loads(row[0]))
+                conn.close()
+                self.send_json(200, hist)
         elif m := re.fullmatch(r"/api/reports/([A-Za-z0-9]{12})", path):
             conn = db()
             row = conn.execute("SELECT data FROM reports WHERE id=?", (m.group(1),)).fetchone()
