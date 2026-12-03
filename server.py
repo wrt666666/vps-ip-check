@@ -5,6 +5,8 @@
 环境变量：
   REPORT_DB   SQLite 路径（默认 ./data/reports.db）
   PUBLIC_URL  对外地址，如 https://ip.example.com（默认按请求 Host 生成）
+广告位：同目录 ads-left.html / ads-right.html 有内容时显示在页面两侧（窄屏自动隐藏），
+文件不存在或为空则不显示。内容为原始 HTML，改完刷新即生效，无需重启。
 """
 import argparse
 import json
@@ -145,7 +147,15 @@ th,td{border-bottom:1px solid #8883;padding:8px 6px;text-align:left;vertical-ali
 .good{color:#1a9e4b}.bad{color:#d33}.muted{opacity:.65;font-size:13px}
 details{margin:6px 0} summary{cursor:pointer}
 .kv{display:grid;grid-template-columns:110px 1fr;gap:4px 12px;font-size:14px}
-</style></head><body>__BODY__</body></html>"""
+.ad-side{position:fixed;top:24px;width:300px;z-index:10}
+.ad-side:empty{display:none}
+.ad-left{left:calc(50% - 760px)} .ad-right{right:calc(50% - 760px)}
+.ad-side img{max-width:100%;height:auto;display:block}
+@media (max-width:1559px){.ad-side{display:none}}
+</style></head><body>
+<div class="ad-side ad-left">__ADS_LEFT__</div>
+<div class="ad-side ad-right">__ADS_RIGHT__</div>
+__BODY__</body></html>"""
 
 HOME_BODY = """
 <h1>VPS IP 线路检测</h1>
@@ -155,7 +165,7 @@ HOME_BODY = """
 <pre>apt-get update &amp;&amp; apt-get install -y python3 traceroute iputils-ping curl</pre>
 <p><b>2. 运行检测</b></p>
 <pre>curl -fsSL __BASE__/agent.py -o /tmp/vps-ip-check.py &amp;&amp; python3 /tmp/vps-ip-check.py --server __BASE__</pre>
-<p class="muted">跑完会输出报告链接。加 <code>--full</code> 测 6 个三网目标；加 <code>--mask-ip</code> 打码 IP 末段再分享；商家宣称某条线路时加 <code>--claimed "CN2 GIA"</code> 自动对照实测。报告链接为随机地址，请勿公开传播不想公开的 IP。</p>
+<p class="muted">跑完会输出报告链接。加 <code>--full</code> 测 13 个三网目标；加 <code>--mask-ip</code> 打码 IP 末段再分享；商家宣称某条线路时加 <code>--claimed "CN2 GIA"</code> 自动对照实测。报告链接为随机地址，请勿公开传播不想公开的 IP。</p>
 <p><b>3. 晚高峰定时复测（可选）</b></p>
 <pre>crontab -e
 # 每天 21:00 自动复测，报告页会自动对比同 IP 的历史结果
@@ -317,6 +327,15 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def render_page(self, title, body):
+        def ad(name):
+            f = BASE / name
+            return f.read_text(encoding="utf-8") if f.exists() else ""
+        return (PAGE.replace("__TITLE__", title)
+                .replace("__ADS_LEFT__", ad("ads-left.html"))
+                .replace("__ADS_RIGHT__", ad("ads-right.html"))
+                .replace("__BODY__", body))
+
     def send_json(self, code, obj):
         self.send_body(code, json.dumps(obj, ensure_ascii=False), "application/json; charset=utf-8")
 
@@ -324,7 +343,7 @@ class Handler(BaseHTTPRequestHandler):
         path = self.path.split("?")[0]
         if path == "/":
             body = HOME_BODY.replace("__BASE__", self.base_url())
-            self.send_body(200, PAGE.replace("__TITLE__", "VPS IP 线路检测").replace("__BODY__", body))
+            self.send_body(200, self.render_page("VPS IP 线路检测", body))
         elif path == "/agent.py":
             agent = BASE / "agent.py"
             if agent.exists():
@@ -334,7 +353,7 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/healthz":
             self.send_json(200, {"ok": True})
         elif m := re.fullmatch(r"/r/([A-Za-z0-9]{12})", path):
-            page = PAGE.replace("__TITLE__", "检测报告").replace("__BODY__", REPORT_BODY)
+            page = self.render_page("检测报告", REPORT_BODY)
             og = (f'<meta property="og:title" content="VPS IP 线路检测报告">'
                   f'<meta property="og:image" content="{self.base_url()}/r/{m.group(1)}/share.svg">')
             self.send_body(200, page.replace("</title>", "</title>" + og))
