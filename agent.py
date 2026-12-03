@@ -22,7 +22,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 
-VERSION = "0.3.0"
+VERSION = "0.3.1"
 
 TARGETS_DEFAULT = [
     {"carrier": "电信", "city": "上海", "ip": "202.96.209.133"},
@@ -535,8 +535,10 @@ def run(args):
             entry["trace_error"] = err
             entry["line"], entry["lines"] = classify_route(hops)
         report["routes"].append(entry)
+        avg = entry["ping"].get("avg_ms")
         print(f"[{t['carrier']}·{t['city']}] {entry['line']} "
-              f"延迟 {entry['ping'].get('avg_ms')}ms 丢包 {entry['ping'].get('loss_pct')}%",
+              f"延迟 {f'{avg}ms' if avg is not None else '无响应'} "
+              f"丢包 {entry['ping'].get('loss_pct')}%",
               file=sys.stderr)
 
     # 一句话结论：每运营商取第一个目标
