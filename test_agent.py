@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 import unittest
 
-from agent import (check_claimed, classify_route, mask_ip, parse_traceroute,
-                   parse_unlock)
+from agent import (check_claimed, classify_route, mask_ip,
+                   parse_forward_result, parse_traceroute, parse_unlock)
 from server import share_svg
 
 
@@ -88,6 +88,21 @@ class ClaimedTest(unittest.TestCase):
     def test_unknown_line(self):
         routes = [{"carrier": "移动", "line": "未识别"}]
         self.assertIsNone(check_claimed("CMIN2", routes)[0]["match"])
+
+
+class ForwardTest(unittest.TestCase):
+    def test_parse_globalping(self):
+        entry = {
+            "probe": {"city": "Shanghai", "network": "China Telecom", "asn": 4134},
+            "result": {"status": "finished", "rawOutput":
+                       "traceroute to 203.0.113.10, 20 hops max\n"
+                       " 1  192.168.1.1 (192.168.1.1)  1.0 ms\n"
+                       " 5  202.97.10.1 (202.97.10.1)  30.0 ms\n"},
+        }
+        out = parse_forward_result("电信", entry)
+        self.assertEqual(out["city"], "Shanghai")
+        self.assertEqual(len(out["hops"]), 2)
+        self.assertEqual(classify_route(out["hops"])[0], "电信163")
 
 
 class ShareSvgTest(unittest.TestCase):

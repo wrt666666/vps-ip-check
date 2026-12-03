@@ -66,6 +66,7 @@ python3 /tmp/vps-ip-check.py --server https://ip.example.com
 - `--mask-ip`：报告里打码 IPv4 末段
 - `--no-trace`：只测 IP 属性和延迟
 - `--no-unlock`：跳过流媒体 / AI 解锁检测
+- `--no-forward`：跳过去程检测（去程会把公网 IP 发给 Globalping 国内探针）
 - `--claimed "CN2 GIA"`：商家宣称线路与实测自动对照（也支持 9929 / CMIN2 / 4837 / CMI / 163）
 - 不加 `--server`：本地输出 JSON；加 `--out report.json` 存文件
 
@@ -87,6 +88,7 @@ crontab -e
   - 移动：AS58807 CMIN2、AS58453 CMI、AS9808 骨干
   - ASN 缺失时用 59.43 / 202.97 / 218.105 / 219.158 / 223.120 等网段兜底
 - 每个目标的延迟与丢包（ping 5 次）
+- 三网去程：Globalping 国内电信（AS4134）/ 联通（AS4837）/ 移动（AS9808）探针 traceroute 到本机，同样做 ASN 线路判定；探针城市/网络会在报告里标明，不代表所有地区
 - 流媒体 / AI 解锁初筛：Netflix、Disney+、TikTok、ChatGPT（状态 + 地区，测不出时标 unknown，不硬判）
 - 商家宣称线路 vs 实测对照
 - 同 IP 历史报告对比、1200×630 分享图（SVG，可下载，带 og:image）

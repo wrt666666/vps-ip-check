@@ -22,7 +22,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 
 TARGETS_DEFAULT = [
     {"carrier": "电信", "city": "上海", "ip": "202.96.209.133"},
@@ -406,6 +406,85 @@ def check_claimed(claimed, routes):
     return out
 
 
+# 去程：国内三网探针 ASN（Globalping 按 ASN 选探针）
+FORWARD_CARRIERS = [("电信", 4134), ("联通", 4837), ("移动", 9808)]
+GLOBALPING_API = "https://api.globalping.io/v1/measurements"
+
+
+def parse_forward_result(carrier, entry):
+    """把 Globalping 一条 traceroute 结果转成与回程相同的结构。"""
+    probe = entry.get("probe") or {}
+    result = entry.get("result") or {}
+    hops = parse_traceroute(result.get("rawOutput") or "")
+    return {
+        "carrier": carrier,
+        "city": probe.get("city"),
+        "network": probe.get("network"),
+        "probe_asn": probe.get("asn"),
+        "status": result.get("status"),
+        "hops": hops,
+        "line": "未识别",
+        "lines": [],
+    }
+
+
+def forward_checks(ip, timeout=75):
+    """用 Globalping 国内三网探针 traceroute 到本机 IP，测去程线路。
+
+    注意：这会把 VPS 的公网 IP 发给 Globalping。--no-forward 可关闭。
+    """
+    if not ip:
+        return []
+    pending = {}   # measurement id -> carrier
+    for carrier, asn in FORWARD_CARRIERS:
+        try:
+            resp = http_post_json(GLOBALPING_API, {
+                "type": "traceroute", "target": ip,
+                "locations": [{"country": "CN", "asn": asn}], "limit": 2,
+            }, timeout=20)
+            if resp.get("id"):
+                pending[resp["id"]] = carrier
+        except Exception:
+            pass
+    results = {}
+    deadline = time.time() + timeout
+    while pending and time.time() < deadline:
+        for mid, carrier in list(pending.items()):
+            try:
+                data = json.loads(http_get(f"{GLOBALPING_API}/{mid}", timeout=15))
+            except Exception:
+                continue
+            entries = data.get("results") or []
+            if entries:
+                results[carrier] = [parse_forward_result(carrier, e) for e in entries]
+            if data.get("status") == "finished":
+                del pending[mid]
+        if pending:
+            time.sleep(3)
+    out = []
+    for carrier, _asn in FORWARD_CARRIERS:
+        candidates = results.get(carrier) or []
+        # 挑逐跳最完整的一条；只有 1-2 跳就到目标的探针多半位置标注有误
+        entry = max(candidates,
+                    key=lambda e: sum(1 for h in e["hops"] if h.get("ip")),
+                    default=None)
+        if entry and sum(1 for h in entry["hops"] if h.get("ip")) <= 2:
+            entry["status"] = "probe-suspect"
+        if not entry:
+            entry = {"carrier": carrier, "city": None, "network": None,
+                     "probe_asn": None, "status": "timeout", "hops": [],
+                     "line": "未识别", "lines": []}
+        asn_map = asn_lookup([h["ip"] for h in entry["hops"] if h.get("ip")])
+        for h in entry["hops"]:
+            meta = asn_map.get(h.get("ip") or "", {})
+            h["asn"] = meta.get("asn")
+            h["isp"] = meta.get("isp")
+            h["country"] = meta.get("country")
+        entry["line"], entry["lines"] = classify_route(entry["hops"])
+        out.append(entry)
+    return out
+
+
 def mask_ip(ip):
     if ip and "." in ip:
         parts = ip.split(".")
@@ -434,6 +513,7 @@ def run(args):
         "unlock": [] if args.no_unlock else unlock_checks(),
         "claimed": args.claimed,
         "routes": [],
+        "forward_routes": [],
     }
     targets = TARGETS_DEFAULT + (TARGETS_FULL_EXTRA if args.full else [])
     for t in targets:
@@ -466,9 +546,19 @@ def run(args):
             continue
         seen.add(r["carrier"])
         parts.append(f"{r['carrier']}回程 {r['line']}")
+    if not args.no_forward:
+        report["forward_routes"] = forward_checks(ip4)
+        for f in report["forward_routes"]:
+            print(f"[去程·{f['carrier']}] {f['line']}"
+                  f"（探针 {f.get('city') or '?'} {f.get('network') or ''}）",
+                  file=sys.stderr)
     report["claimed_check"] = check_claimed(args.claimed, report["routes"])
     loc = " ".join(x for x in [info.get("country"), info.get("city")] if x)
     conclusion = f"{loc} {report['ip_type']} IP；" + "，".join(parts) + "。"
+    fwd = [f"{f['carrier']}去程 {f['line']}" for f in report["forward_routes"]
+           if f["line"] != "未识别"]
+    if fwd:
+        conclusion += "，".join(fwd) + "。"
     yes = [u["service"] for u in report["unlock"] if u["status"] == "yes"]
     if yes:
         conclusion += "解锁：" + "/".join(yes) + "。"
@@ -490,6 +580,8 @@ def main():
     ap.add_argument("--no-trace", action="store_true", help="只测 IP 属性和延迟，不追踪路由")
     ap.add_argument("--no-unlock", action="store_true", help="跳过流媒体/AI 解锁检测")
     ap.add_argument("--claimed", help='商家宣称线路，如 "CN2 GIA" / 9929 / CMIN2')
+    ap.add_argument("--no-forward", action="store_true",
+                    help="跳过去程检测（去程会把公网 IP 发给 Globalping 探针）")
     ap.add_argument("--ping-count", type=int, default=5)
     ap.add_argument("--out", help="把 JSON 报告写到文件")
     args = ap.parse_args()

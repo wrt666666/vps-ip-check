@@ -185,6 +185,15 @@ fetch('/api/reports/' + id).then(r => r.json()).then(d => {
       <td>${r.ping?.avg_ms ?? '—'} ms<br><span class="muted">丢包 ${r.ping?.loss_pct ?? '—'}%</span></td>
       <td>${hops ? `<details><summary>${r.hops.length} 跳</summary><table><tr><th>#</th><th>IP</th><th>ASN</th><th>归属</th><th>ms</th></tr>${hops}</table></details>` : esc(r.trace_error || '无追踪数据')}</td></tr>`;
   }
+  let forward = '';
+  for (const r of d.forward_routes || []) {
+    const hops = (r.hops || []).map(h =>
+      `<tr><td>${h.hop}</td><td>${esc(h.ip || '*')}</td><td>${h.asn ? 'AS' + h.asn : ''}</td>` +
+      `<td>${esc(h.isp || '')} ${esc(h.country || '')}</td><td>${h.ms ?? ''}</td></tr>`).join('');
+    forward += `<tr><td>${esc(r.carrier)}<br><span class="muted">${esc(r.city || '')} ${esc(r.network || '')}</span></td>
+      <td><span class="tag">${esc(r.line)}</span>${r.lines && r.lines.length > 1 ? '<br><span class="muted">' + esc(r.lines.join(' → ')) + '</span>' : ''}</td>
+      <td>${hops ? `<details><summary>${r.hops.length} 跳</summary><table><tr><th>#</th><th>IP</th><th>ASN</th><th>归属</th><th>ms</th></tr>${hops}</table></details>` : esc(r.status || '无数据')}</td></tr>`;
+  }
   const unlockLabel = {yes:'<span class="good">解锁</span>', no:'<span class="bad">未解锁</span>',
     partial:'<span>部分解锁</span>', unknown:'<span class="muted">测不出</span>'};
   const unlock = (d.unlock || []).map(u =>
@@ -210,6 +219,10 @@ fetch('/api/reports/' + id).then(r => r.json()).then(d => {
     <div class="card"><table>
       <tr><th>目标</th><th>线路判定</th><th>延迟</th><th>逐跳路由</th></tr>${routes}
     </table></div>
+    ${forward ? `<h2>三网去程（国内探针 → 本机）</h2>
+    <div class="card"><table>
+      <tr><th>探针</th><th>线路判定</th><th>逐跳路由</th></tr>${forward}
+    </table><p class="muted">去程由 Globalping 国内探针实测，探针所在城市/网络见左列，不代表所有地区。</p></div>` : ''}
     ${unlock ? `<h2>流媒体 / AI 解锁（初筛）</h2><div class="card"><table>
       <tr><th>服务</th><th>状态</th><th>地区</th><th></th></tr>${unlock}</table></div>` : ''}
     ${claimed ? `<h2>商家宣称 vs 实测</h2><div class="card"><table>
