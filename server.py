@@ -147,14 +147,14 @@ th,td{border-bottom:1px solid #8883;padding:8px 6px;text-align:left;vertical-ali
 .good{color:#1a9e4b}.bad{color:#d33}.muted{opacity:.65;font-size:13px}
 details{margin:6px 0} summary{cursor:pointer}
 .kv{display:grid;grid-template-columns:110px 1fr;gap:4px 12px;font-size:14px}
-.ad-side{position:fixed;top:24px;width:300px;z-index:10}
-.ad-side:empty{display:none}
-.ad-left{left:calc(50% - 760px)} .ad-right{right:calc(50% - 760px)}
-.ad-side img{max-width:100%;height:auto;display:block}
-@media (max-width:1559px){.ad-side{display:none}}
+.rail-card{position:fixed;top:24px;width:300px;z-index:10}
+.rail-card:empty{display:none}
+.rail-left{left:calc(50% - 760px)} .rail-right{right:calc(50% - 760px)}
+.rail-card img{max-width:100%;height:auto;display:block}
+@media (max-width:1559px){.rail-card{display:none}}
 </style></head><body>
-<div class="ad-side ad-left">__ADS_LEFT__</div>
-<div class="ad-side ad-right">__ADS_RIGHT__</div>
+<div class="rail-card rail-left">__ADS_LEFT__</div>
+<div class="rail-card rail-right">__ADS_RIGHT__</div>
 __BODY__</body></html>"""
 
 HOME_BODY = """
