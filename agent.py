@@ -5,7 +5,7 @@
 用法：
   python3 agent.py                      # 本地输出 JSON + 结论
   python3 agent.py --server https://example.com   # 上传并生成网页报告
-  python3 agent.py --full               # 6 个三网目标（默认 3 个）
+  python3 agent.py --full               # 13 个三网目标（默认 3 个）
   python3 agent.py --mask-ip            # 报告里打码 IP 末段
 """
 import argparse
@@ -20,9 +20,10 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
-VERSION = "0.3.1"
+VERSION = "0.4.0"
 
 TARGETS_DEFAULT = [
     {"carrier": "电信", "city": "上海", "ip": "202.96.209.133"},
@@ -33,6 +34,13 @@ TARGETS_FULL_EXTRA = [
     {"carrier": "电信", "city": "广州", "ip": "58.60.188.222"},
     {"carrier": "联通", "city": "上海", "ip": "210.22.97.1"},
     {"carrier": "移动", "city": "上海", "ip": "211.136.112.200"},
+    {"carrier": "电信", "city": "成都", "ip": "61.139.2.69"},
+    {"carrier": "电信", "city": "南京", "ip": "218.2.135.1"},
+    {"carrier": "联通", "city": "广州", "ip": "221.5.88.88"},
+    {"carrier": "联通", "city": "成都", "ip": "119.6.6.6"},
+    {"carrier": "移动", "city": "北京", "ip": "221.130.33.52"},
+    {"carrier": "移动", "city": "南京", "ip": "221.131.143.69"},
+    {"carrier": "移动", "city": "杭州", "ip": "211.140.13.188"},
 ]
 
 # ASN -> 线路名
@@ -516,7 +524,8 @@ def run(args):
         "forward_routes": [],
     }
     targets = TARGETS_DEFAULT + (TARGETS_FULL_EXTRA if args.full else [])
-    for t in targets:
+
+    def check_target(t):
         entry = dict(t)
         entry["ping"] = ping_stats(t["ip"], count=args.ping_count)
         if args.no_trace:
@@ -534,7 +543,11 @@ def run(args):
             entry["hops"] = hops
             entry["trace_error"] = err
             entry["line"], entry["lines"] = classify_route(hops)
-        report["routes"].append(entry)
+        return entry
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        report["routes"] = list(pool.map(check_target, targets))
+    for t, entry in zip(targets, report["routes"]):
         avg = entry["ping"].get("avg_ms")
         print(f"[{t['carrier']}·{t['city']}] {entry['line']} "
               f"延迟 {f'{avg}ms' if avg is not None else '无响应'} "
